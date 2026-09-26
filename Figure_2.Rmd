@@ -1,0 +1,208 @@
+---
+title: "Figure 2: native-workflow panels A, C and D"
+output:
+  html_notebook:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+params:
+  master_path: "../../../master_table.tsv.gz"
+  raw_dir: "../../../barcoding_results"
+  output_dir: "output"
+---
+
+## Inputs and scope
+
+SeqTagger uses barcode baseQ ≥50. WDX4/WDX10 use the recorded native calls at the nominal 99% setting, preserving their original boundary decisions. A reports states within each fixed reference set. C is any loaded-barcode assignment divided by all truth reads from the indicated species. D is correct incoming calls divided by all incoming calls to its expected barcode, within species truth. Runs are kept separate; no origin balancing is applied. The formula schematic (B) is excluded.
+
+All calculations below start from the master table; no previous summary tables,
+plots or RDS analysis files are read. Raw barcode files are not needed for this
+figure. Paths are resolved relative to this notebook folder, and can be changed
+in the parameters. Outputs are editable vector PDFs, PNG previews and exact TSV
+source values under `output/Figure_2`. Plot text is black Arial 10 pt; explanatory
+text stays in the notebook, not in the exported plots.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                     fig.width = 210 / 25.4, fig.height = 10.1,
+                     dev = "png", dpi = 144)
+# Works when opened in RStudio or rendered from either the notebook or project folder.
+candidates <- c(getwd(), file.path(getwd(), "notebooks"),
+                file.path(getwd(), "codex_results", "aligned80", "notebooks"))
+knit_input <- tryCatch(knitr::current_input(dir = TRUE), error = function(e) "")
+if (length(knit_input) == 1L && nzchar(knit_input)) candidates <- c(dirname(normalizePath(knit_input, mustWork = FALSE)), candidates)
+notebook_dir <- candidates[file.exists(file.path(candidates, "R", "common.R"))][1]
+if (is.na(notebook_dir)) stop("Cannot locate notebooks/R/common.R; set the working directory to this notebook folder.")
+source(file.path(notebook_dir, "R", "common.R"))
+if (!exists("params")) params <- list(master_path = "../../../master_table.tsv.gz",
+  raw_dir = "../../../barcoding_results", output_dir = "output")
+cfg <- notebook_config(params$master_path, params$raw_dir, params$output_dir)
+```
+
+## Read and define the analysis population
+
+```{r inputs}
+input <- prepare_inputs(cfg, need_raw = FALSE)
+```
+
+## Recalculate and plot
+
+The code is also available in `R/figure_2.R` for command-line use. Facet labels
+identify methods and reference populations; no titles, captions, schematic text
+or numerical annotations are placed over the plots.
+
+```{r figure-code}
+# Figure 2 A/C/D: native settings within the fixed mapping truth sets.
+# The metric-definition schematic (panel B) is intentionally omitted.
+build_figure_2 <- function(input, cfg) {
+  required <- c("flow_cell", "method", "target_type", "truth_sample",
+                "expected_barcode", "truth_highmapq", "default_pred")
+  stopifnot(all(required %in% names(input$base)))
+  out <- file.path(cfg$output_dir, "Figure_2")
+  dir.create(out, recursive = TRUE, showWarnings = FALSE)
+  methods <- c("SeqTagger", "WDX4", "WDX10")
+  origins <- c("ATH", "HSAP", "MMUS", "SCER")
+  flow_colours <- c(FC1 = "#0072B2", FC2 = "#E69F00",
+                    FC3 = "#009E73", FC4 = "#CC79A7")
+  barcode_names <- c("BC-01", "BC-02", "BC-03", "BC-04",
+                     "WDX_bc03", "WDX_bc04", "WDX_bc05", "WDX_bc07")
+  barcode_colours <- stats::setNames(rep(c("#009E73", "#CC79A7", "#E69F00", "#0072B2"), 2), barcode_names)
+  # Compact native confusion counts retain both origin and destination.
+  calls <- input$base[truth_highmapq == TRUE, .(n = .N),
+    by = .(method, flow_cell, target_type, truth_sample, expected_barcode, default_pred)]
+  calls[, in_panel := ifelse(method == "SeqTagger",
+    default_pred %in% barcode_names[1:4], default_pred %in% barcode_names[5:8])]
+  calls[, correct := in_panel & !is.na(expected_barcode) & default_pred == expected_barcode]
+  calls[, state := data.table::fcase(in_panel, "In-panel",
+    default_pred %in% c("off_panel", "high_conf_off_panel"), "Off-panel",
+    default = "Not assigned")]
+  groups <- c("method", "flow_cell", "target_type")
+  state_counts <- calls[, .(n = sum(n)), by = c(groups, "state")]
+  all_states <- unique(calls[, ..groups])[, .(state = c("In-panel", "Off-panel", "Not assigned")), by = groups]
+  states <- merge(all_states, state_counts, by = c(groups, "state"), all.x = TRUE)
+  states[is.na(n), n := 0]
+  states[, n_truth := sum(n), by = groups]
+  states[, fraction := n / n_truth]
+  stopifnot(all(states[, abs(sum(fraction) - 1) < 1e-12, by = groups]$V1))
+
+  # Retention is grouped by the true origin and counts ANY loaded assignment.
+  retention <- calls[, .(numerator = sum(n[in_panel]), denominator = sum(n)),
+    by = .(method, flow_cell, target_type, truth_sample, expected_barcode)]
+  retention[, metric := "retention"]
+  # Precision is grouped by the incoming predicted barcode, not true origin.
+  precision <- calls[in_panel == TRUE,
+    .(numerator = sum(n[correct]), denominator = sum(n)),
+    by = .(method, flow_cell, target_type, expected_barcode = default_pred)]
+  barcode_map <- unique(calls[, .(method, flow_cell, target_type, truth_sample, expected_barcode)])
+  stopifnot(!anyDuplicated(barcode_map[, .(method, flow_cell, target_type, expected_barcode)]))
+  precision <- merge(precision, barcode_map,
+    by = c("method", "flow_cell", "target_type", "expected_barcode"), all.x = TRUE)
+  precision[, metric := "precision"]
+  metrics <- data.table::rbindlist(list(retention, precision), use.names = TRUE)
+  metrics[, `:=`(percent = 100 * numerator / denominator,
+                 run = ifelse(flow_cell %in% c("FC1", "FC2"), "Run 1", "Run 2"))]
+  stopifnot(!anyNA(metrics$truth_sample), !anyNA(metrics$expected_barcode),
+            all(metrics$numerator <= metrics$denominator), all(metrics$denominator > 0))
+  data.table::fwrite(states, file.path(out, "Figure_2A_assignment_states.tsv"), sep = "\t")
+  data.table::fwrite(metrics[target_type == "species"], file.path(out, "Figure_2CD_species_metrics.tsv"), sep = "\t")
+  data.table::fwrite(calls, file.path(out, "Figure_2_native_confusion_counts.tsv"), sep = "\t")
+
+  style <- ggplot2::theme_bw(base_size = 10, base_family = "Arial") +
+    ggplot2::theme(text = ggplot2::element_text(colour = "black", size = 10),
+      axis.text = ggplot2::element_text(colour = "black", size = 10),
+      axis.title = ggplot2::element_text(size = 10),
+      strip.text = ggplot2::element_text(colour = "black", size = 10),
+      strip.background = ggplot2::element_rect(fill = "#F2F4F5", colour = NA),
+      panel.border = ggplot2::element_rect(colour = "black", linewidth = .35),
+      panel.spacing.x = grid::unit(12, "pt"), panel.spacing.y = grid::unit(10, "pt"),
+      panel.grid.major = ggplot2::element_line(colour = "#E3E6E8", linewidth = .3),
+      panel.grid.minor = ggplot2::element_blank(),
+      legend.position = "bottom", legend.text = ggplot2::element_text(size = 10),
+      legend.title = ggplot2::element_text(size = 10),
+      legend.key.size = grid::unit(9, "pt"), plot.margin = ggplot2::margin(3, 4, 3, 3))
+  states[, `:=`(method = factor(method, levels = methods),
+                 target_type = factor(target_type, levels = c("IVT", "species")),
+                 flow_cell = factor(flow_cell, levels = names(flow_colours)))]
+  pA <- ggplot2::ggplot(states, ggplot2::aes(100 * fraction, state, fill = flow_cell, group = flow_cell)) +
+    ggplot2::geom_col(position = ggplot2::position_dodge(width = .82, orientation = "y", reverse = TRUE),
+      width = .76, orientation = "y") +
+    ggplot2::facet_grid(target_type ~ method) +
+    ggplot2::scale_fill_manual(values = flow_colours, name = "Flow cell", drop = FALSE) +
+    ggplot2::scale_x_continuous(breaks = c(0, 50, 100), limits = c(0, 104), expand = ggplot2::expansion(mult = 0)) +
+    ggplot2::scale_y_discrete(limits = c("Not assigned", "Off-panel", "In-panel")) +
+    ggplot2::labs(x = "Ground-truth reads (%)", y = NULL) + style +
+    ggplot2::theme(panel.grid.major.y = ggplot2::element_blank())
+
+  species <- data.table::copy(metrics[target_type == "species"])
+  species[, `:=`(method = factor(method, levels = methods),
+                  truth_sample = factor(truth_sample, levels = origins),
+                  run = factor(run, levels = c("Run 1", "Run 2")))]
+  metric_plot <- function(metric_name) {
+    z <- species[metric == metric_name]
+    ggplot2::ggplot(z, ggplot2::aes(truth_sample, percent, colour = expected_barcode,
+                                    shape = run, group = run)) +
+      ggplot2::geom_vline(xintercept = c(1.5, 2.5, 3.5), linetype = "dotted", colour = "black", linewidth = .3) +
+      ggplot2::geom_point(position = ggplot2::position_dodge(width = .6), size = 2.1) +
+      ggplot2::facet_grid(method ~ .) +
+      ggplot2::scale_colour_manual(values = barcode_colours, breaks = barcode_names,
+        labels = c(paste("SeqTagger", sprintf("BC%02d", 1:4)),
+                   paste("WDX", c("BC03", "BC04", "BC05", "BC07"))), name = NULL) +
+      ggplot2::scale_shape_manual(values = c("Run 1" = 16, "Run 2" = 17), name = NULL) +
+      ggplot2::scale_y_continuous(
+        breaks = if (metric_name == "retention") seq(0, 100, 25) else c(96, 98, 100),
+        minor_breaks = if (metric_name == "precision") c(95, 97, 99) else NULL,
+        expand = ggplot2::expansion(mult = 0)) +
+      ggplot2::coord_cartesian(ylim = if (metric_name == "retention") c(0, 101) else c(95, 100.15)) +
+      ggplot2::labs(x = if (metric_name == "retention") "True species" else "Assigned species",
+        y = if (metric_name == "retention") "In-panel retention (%)" else "In-panel precision (%)") +
+      style + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = .5),
+        panel.grid.major.x = ggplot2::element_blank(),
+        panel.grid.minor.y = ggplot2::element_line(colour = "#EDF1F4", linewidth = .2)) +
+      ggplot2::guides(colour = ggplot2::guide_legend(nrow = 2, byrow = TRUE),
+                      shape = ggplot2::guide_legend(nrow = 1))
+  }
+  pC <- metric_plot("retention")
+  pD <- metric_plot("precision")
+  bottom <- patchwork::wrap_plots(pC, pD, nrow = 1, guides = "collect") &
+    ggplot2::theme(legend.position = "bottom", legend.box = "vertical")
+  combined <- patchwork::wrap_plots(pA, bottom, ncol = 1, heights = c(1, 1.7))
+  plots <- list(A = pA, C = pC, D = pD)
+  save_plot <- function(p, name, width, height) {
+    ggplot2::ggsave(file.path(out, paste0(name, ".pdf")), p, width = width,
+      height = height, device = grDevices::cairo_pdf, family = "Arial", bg = "white")
+    ggplot2::ggsave(file.path(out, paste0(name, ".png")), p, width = width,
+      height = height, dpi = 300, bg = "white")
+  }
+  save_plot(pA, "Figure_2A", 210 / 25.4, 3.4)
+  for (panel in c("C", "D")) save_plot(plots[[panel]] +
+    ggplot2::guides(colour = ggplot2::guide_legend(ncol = 2, byrow = FALSE)),
+    paste0("Figure_2", panel), 4.2, 6.2)
+  save_plot(bottom, "Figure_2CD", 210 / 25.4, 6.2)
+  save_plot(combined, "Figure_2", 210 / 25.4, 10.1)
+  list(figure = combined, plots = plots, tables = list(states = states, metrics = metrics, confusion = calls))
+}
+```
+
+```{r build-figure}
+result <- build_figure_2(input, cfg)
+```
+
+## Figure preview
+
+```{r preview, echo=FALSE}
+print(result$figure)
+```
+
+## Exact plotted values
+
+The full tables are written as tab-separated files with unrounded values.
+
+```{r tables}
+lapply(result$tables, head)
+```
+
+## Session information
+
+```{r session-info}
+sessionInfo()
+```

@@ -1,0 +1,159 @@
+---
+title: "Figure 1: read-count panels C–E"
+output:
+  html_notebook:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+params:
+  master_path: "../../../master_table.tsv.gz"
+  raw_dir: "../../../barcoding_results"
+  output_dir: "output"
+---
+
+## Inputs and scope
+
+These panels count all basecalled master-table records (C), then species (D) and IVT (E) reference reads passing MAPQ ≥60 and at least 80% aligned query length. Barcode predictions do not select the reference sets. Each panel has its own read-count scale. The experimental overviews and schematics (A/B) are excluded.
+
+All calculations below start from the master table; no previous summary tables,
+plots or RDS analysis files are read. Raw barcode files are not needed for this
+figure. Paths are resolved relative to this notebook folder, and can be changed
+in the parameters. Outputs are editable vector PDFs, PNG previews and exact TSV
+source values under `output/Figure_1`. Plot text is black Arial 10 pt; explanatory
+text stays in the notebook, not in the exported plots.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                     fig.width = 210 / 25.4, fig.height = 3.6,
+                     dev = "png", dpi = 144)
+# Works when opened in RStudio or rendered from either the notebook or project folder.
+candidates <- c(getwd(), file.path(getwd(), "notebooks"),
+                file.path(getwd(), "codex_results", "aligned80", "notebooks"))
+knit_input <- tryCatch(knitr::current_input(dir = TRUE), error = function(e) "")
+if (length(knit_input) == 1L && nzchar(knit_input)) candidates <- c(dirname(normalizePath(knit_input, mustWork = FALSE)), candidates)
+notebook_dir <- candidates[file.exists(file.path(candidates, "R", "common.R"))][1]
+if (is.na(notebook_dir)) stop("Cannot locate notebooks/R/common.R; set the working directory to this notebook folder.")
+source(file.path(notebook_dir, "R", "common.R"))
+if (!exists("params")) params <- list(master_path = "../../../master_table.tsv.gz",
+  raw_dir = "../../../barcoding_results", output_dir = "output")
+cfg <- notebook_config(params$master_path, params$raw_dir, params$output_dir)
+```
+
+## Read and define the analysis population
+
+```{r inputs}
+input <- prepare_inputs(cfg, need_raw = FALSE)
+```
+
+## Recalculate and plot
+
+The code is also available in `R/figure_1.R` for command-line use. Facet labels
+identify methods and reference populations; no titles, captions, schematic text
+or numerical annotations are placed over the plots.
+
+```{r figure-code}
+# Figure 1 C–E: counts from the master table, independent of barcode calls.
+# No saved analysis tables or historical RDS files are inputs to this function.
+build_figure_1 <- function(input, cfg) {
+  stopifnot(all(c("flow_cell", "target_type", "truth_sample", "truth_entity",
+                  "truth_highmapq") %in% names(input$master)))
+  out <- file.path(cfg$output_dir, "Figure_1")
+  dir.create(out, recursive = TRUE, showWarnings = FALSE)
+  methods <- c("SeqTagger", "WDX4", "WDX10")
+  flow_colours <- c(FC1 = "#0072B2", FC2 = "#E69F00",
+                    FC3 = "#009E73", FC4 = "#CC79A7")
+  origin_levels <- c("ATH", "HSAP", "MMUS", "SCER")
+  ivt_labels <- c(ATH = "AmpR", HSAP = "mRFP1", MMUS = "Firefly", SCER = "Renilla")
+
+  # C counts every basecalled record; D/E require the shared fixed truth gate.
+  total <- input$master[, .(n = .N), by = flow_cell]
+  mapped <- input$master[truth_highmapq == TRUE,
+    .(n = .N), by = .(flow_cell, target_type, truth_sample, truth_entity)]
+  stopifnot(sum(total$n) == nrow(input$master), all(mapped$n > 0),
+            all(mapped$target_type %in% c("species", "IVT")))
+  counts <- data.table::rbindlist(list(
+    total[, .(panel = "C", flow_cell, target_type = "all", entity = "All reads", n)],
+    mapped[, .(panel = ifelse(target_type == "species", "D", "E"),
+               flow_cell, target_type, entity = truth_entity, n)]))
+  data.table::fwrite(counts, file.path(out, "Figure_1_counts.tsv"), sep = "\t")
+  total[, flow_cell := factor(flow_cell, levels = names(flow_colours))]
+  mapped[, `:=`(flow_cell = factor(flow_cell, levels = names(flow_colours)),
+                 truth_sample = factor(truth_sample, levels = origin_levels))]
+
+  style <- ggplot2::theme_bw(base_size = 10, base_family = "Arial") +
+    ggplot2::theme(text = ggplot2::element_text(colour = "black", size = 10),
+      axis.text = ggplot2::element_text(colour = "black", size = 10),
+      axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = .5),
+      axis.title = ggplot2::element_text(size = 10),
+      panel.grid.minor = ggplot2::element_blank(),
+      panel.grid.major.x = ggplot2::element_blank(),
+      panel.grid.major.y = ggplot2::element_line(colour = "#E3E6E8", linewidth = .3),
+      panel.border = ggplot2::element_rect(colour = "black", linewidth = .35),
+      legend.position = "bottom", legend.title = ggplot2::element_text(size = 10),
+      legend.text = ggplot2::element_text(size = 10),
+      plot.margin = ggplot2::margin(3, 4, 3, 3))
+  colour_scale <- function() ggplot2::scale_fill_manual(
+    values = flow_colours, breaks = names(flow_colours), name = "Flow cell", drop = FALSE)
+  # Separate scales, with exactly 4% headroom above each panel's tallest bar.
+  count_scale <- function(species = FALSE) {
+    if (species) ggplot2::scale_y_continuous(
+      breaks = seq(0, 2e6, .5e6), labels = c("0", "0.5M", "1M", "1.5M", "2M"),
+      expand = ggplot2::expansion(mult = c(0, .04)))
+    else ggplot2::scale_y_continuous(
+      labels = scales::label_number(scale_cut = scales::cut_short_scale()),
+      breaks = scales::breaks_pretty(n = 5),
+      expand = ggplot2::expansion(mult = c(0, .04)))
+  }
+  pC <- ggplot2::ggplot(total, ggplot2::aes(flow_cell, n, fill = flow_cell)) +
+    ggplot2::geom_col(width = .75) + colour_scale() + count_scale() +
+    ggplot2::labs(x = "Flow cell", y = "Basecalled reads") + style
+  mapping_plot <- function(type) {
+    ggplot2::ggplot(mapped[target_type == type],
+      ggplot2::aes(truth_sample, n, fill = flow_cell, group = flow_cell)) +
+      ggplot2::geom_col(position = ggplot2::position_dodge(width = .9), width = .88) +
+      ggplot2::scale_x_discrete(labels = if (type == "species") origin_levels else ivt_labels) +
+      colour_scale() + count_scale(species = type == "species") +
+      ggplot2::labs(x = if (type == "species") "Species" else "IVT",
+                    y = if (type == "species") "Species truth reads" else "IVT truth reads") + style
+  }
+  pD <- mapping_plot("species")
+  pE <- mapping_plot("IVT")
+  combined <- patchwork::wrap_plots(pC, pD, pE, nrow = 1,
+    widths = c(3, 5, 5), guides = "collect") & ggplot2::theme(legend.position = "bottom")
+  plots <- list(C = pC, D = pD, E = pE)
+  save_plot <- function(p, name, width, height) {
+    ggplot2::ggsave(file.path(out, paste0(name, ".pdf")), p, width = width,
+      height = height, device = grDevices::cairo_pdf, family = "Arial", bg = "white")
+    ggplot2::ggsave(file.path(out, paste0(name, ".png")), p, width = width,
+      height = height, dpi = 300, bg = "white")
+  }
+  for (panel in names(plots)) save_plot(plots[[panel]], paste0("Figure_1", panel),
+    if (panel == "C") 2.2 else 3.0, 3.5)
+  save_plot(combined, "Figure_1CDE", 210 / 25.4, 3.6)
+  list(figure = combined, plots = plots, tables = list(counts = counts))
+}
+```
+
+```{r build-figure}
+result <- build_figure_1(input, cfg)
+```
+
+## Figure preview
+
+```{r preview, echo=FALSE}
+print(result$figure)
+```
+
+## Exact plotted values
+
+The full tables are written as tab-separated files with unrounded values.
+
+```{r tables}
+lapply(result$tables, head)
+```
+
+## Session information
+
+```{r session-info}
+sessionInfo()
+```

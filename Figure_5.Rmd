@@ -1,0 +1,93 @@
+---
+title: "Figure 5 — IVT calibration and species evaluation"
+output:
+  html_notebook:
+    toc: true
+    code_folding: show
+params:
+  master_path: "../../../master_table.tsv.gz"
+  raw_dir: "../../../barcoding_results"
+  output_dir: "output"
+---
+
+This notebook recreates the actual R plots in main Figure 5 (B, C and D). The schematic in A is omitted. Plot exports contain axis labels, method facets and essential legends, with black 10-point Arial text and no plot titles, subtitles or explanatory prose.
+
+## Inputs and analysis definition
+
+The master table supplies reference identity, MAPQ, read/aligned-query lengths, native final barcode calls and SeqTagger/WDX4 scores. Raw WDX10 probabilities supply provisional candidates and margins, including candidates rejected at native settings. WDX4 rejected candidates are unavailable, so its calibration can only further filter native survivors. Native calls are preserved at rounded score boundaries.
+
+Ground truth is fixed before barcode filtering: species or IVT reference identity, MAPQ ≥60 and at least 80% of the sequenced query aligned. Retention includes every accepted loaded-barcode call, including incorrect calls. Precision is correct incoming calls divided by all incoming loaded-barcode calls. These analyses use observed read counts, without origin balancing.
+
+Calibration uses IVTs only: one common SeqTagger cutoff or four physical-barcode-specific WDX cutoffs. Each required group must retain at least 100 calls and reach its empirical precision target. Among eligible observed inclusive cutoffs, choose the cutoff retaining the most calls (ties use the lowest cutoff). Integer score units reproduce the precision of the supplied exports. Species labels never select a cutoff.
+
+Cis applies a flow cell's IVT cutoffs to its species reads; trans applies the other run's IVT cutoffs while preserving physical barcode identity. Targets are 99%, 99.5% and, only if all required groups are estimable, 99.9%. These are IVT training targets, not guaranteed species performance.
+
+```{r setup, message=FALSE, warning=FALSE}
+knitr::opts_chunk$set(echo = TRUE, fig.width = 210/25.4, fig.height = 297/25.4,
+                     dev = 'png', dpi = 120, fig.retina = 1)
+# Locate the notebook folder when run interactively or from the project directory.
+candidates <- c(getwd(), file.path(getwd(), 'notebooks'),
+                file.path(getwd(), 'codex_results', 'aligned80', 'notebooks'))
+knit_input <- tryCatch(knitr::current_input(dir = TRUE), error = function(e) '')
+if (length(knit_input) == 1L && nzchar(knit_input))
+  candidates <- c(dirname(normalizePath(knit_input, mustWork = FALSE)), candidates)
+notebook_dir <- candidates[file.exists(file.path(candidates, 'R', 'common.R'))][1]
+if (is.na(notebook_dir)) stop('Cannot locate notebooks/R/common.R; set the working directory to this notebook folder.')
+source(file.path(notebook_dir, 'R', 'common.R'))
+source(file.path(notebook_dir, 'R', 'calibration.R'))
+source(file.path(notebook_dir, 'R', 'figure_5.R'))
+if (!exists('params')) params <- list(master_path = '../../../master_table.tsv.gz',
+  raw_dir = '../../../barcoding_results', output_dir = 'output')
+cfg <- notebook_config(master_path = params$master_path, raw_dir = params$raw_dir,
+                       output_dir = params$output_dir)
+```
+
+## Reusable calculation and plotting code
+
+The exact functions executed below are shown here and are editable in
+[R/calibration.R](R/calibration.R) and [R/figure_5.R](R/figure_5.R).
+Input parsing is in [R/common.R](R/common.R) and [R/raw_import.R](R/raw_import.R).
+
+```{r calibration-source, eval=FALSE, code=readLines(file.path(notebook_dir, 'R', 'calibration.R'))}
+```
+
+```{r plotting-source, eval=FALSE, code=readLines(file.path(notebook_dir, 'R', 'figure_5.R'))}
+```
+
+## Read the original inputs and fit thresholds
+
+The first run reads the master table and raw files. It does not require existing figure tables, caches or another notebook's results.
+
+```{r reproduce}
+input <- prepare_inputs(cfg, need_raw = TRUE)
+result <- build_figure_5(input, cfg)
+```
+
+## Main figure plots
+
+Rows correspond to B, C, and the two metrics in D. B and C mark the selected 99% IVT settings. The faint SeqTagger IVT segments below the lowest observed score are exact constant responses: lowering the cutoff through this range changes no retained IVT calls. Individual plotting regions are 150 × 100 PDF points. Run 1 is FC2 for SeqTagger and FC1 for WDX; Run 2 is FC3 and FC4, respectively.
+
+```{r combined-plots, echo=FALSE}
+grid::grid.newpage()
+grid::grid.draw(result$figure)
+```
+
+## Inspect the fitted values
+
+```{r fitted-cutoffs}
+result$tables$settings[, .(method, train_flowcell, calibration_group,
+  target, cutoff, training_n_retained, training_precision, estimable)]
+```
+
+```{r achieved-species-performance}
+result$tables$evaluation[, .(method, flow_cell, train_flowcell, mode,
+  target, n_truth, n_panel, precision, retention, complete_fit)]
+```
+
+## Outputs
+
+The output subfolder `Figure_5` contains the combined figure and standalone B/C/D PDF and PNG files, editable ggplot objects in `plots.rds`, `calibration.rds`, exact TSV tables (cutoffs, feasibility, training/species curves, operating points and evaluations), panel dimensions and session information. The 99.9% target is omitted from the comparison if any required full-IVT fit is incomplete; the feasibility table still reports it.
+
+```{r output-files}
+list.files(result$output_dir)
+```

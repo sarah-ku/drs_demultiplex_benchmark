@@ -1,0 +1,169 @@
+---
+title: "Figure 3: RNA read-quality panels A/B"
+output:
+  html_notebook:
+    toc: true
+    toc_depth: 2
+    self_contained: true
+params:
+  master_path: "../../../master_table.tsv.gz"
+  raw_dir: "../../../barcoding_results"
+  output_dir: "output"
+---
+
+## Inputs and scope
+
+Observed in-panel retention (A) and precision (B) are recalculated within mean RNA read-quality bins for species and IVT truth, with separate curves for each run. RNA read Q is not SeqTagger barcode baseQ. Retention includes incorrect loaded-barcode calls. Values with fewer than 100 denominator reads are omitted from the plotted metric. The alignment-sensitivity panels belong to the supplementary figure and are excluded here.
+
+All calculations below start from the master table; no previous summary tables,
+plots or RDS analysis files are read. Raw barcode files are not needed for this
+figure. Paths are resolved relative to this notebook folder, and can be changed
+in the parameters. Outputs are editable vector PDFs, PNG previews and exact TSV
+source values under `output/Figure_3`. Plot text is black Arial 10 pt; explanatory
+text stays in the notebook, not in the exported plots.
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                     fig.width = 210 / 25.4, fig.height = 5.0,
+                     dev = "png", dpi = 144)
+# Works when opened in RStudio or rendered from either the notebook or project folder.
+candidates <- c(getwd(), file.path(getwd(), "notebooks"),
+                file.path(getwd(), "codex_results", "aligned80", "notebooks"))
+knit_input <- tryCatch(knitr::current_input(dir = TRUE), error = function(e) "")
+if (length(knit_input) == 1L && nzchar(knit_input)) candidates <- c(dirname(normalizePath(knit_input, mustWork = FALSE)), candidates)
+notebook_dir <- candidates[file.exists(file.path(candidates, "R", "common.R"))][1]
+if (is.na(notebook_dir)) stop("Cannot locate notebooks/R/common.R; set the working directory to this notebook folder.")
+source(file.path(notebook_dir, "R", "common.R"))
+if (!exists("params")) params <- list(master_path = "../../../master_table.tsv.gz",
+  raw_dir = "../../../barcoding_results", output_dir = "output")
+cfg <- notebook_config(params$master_path, params$raw_dir, params$output_dir)
+```
+
+## Read and define the analysis population
+
+```{r inputs}
+input <- prepare_inputs(cfg, need_raw = FALSE)
+```
+
+## Recalculate and plot
+
+The code is also available in `R/figure_3.R` for command-line use. Facet labels
+identify methods and reference populations; no titles, captions, schematic text
+or numerical annotations are placed over the plots.
+
+```{r figure-code}
+# Figure 3 A/B: observed-mixture performance by RNA-read quality, by run.
+# The RNA-read Q field is distinct from SeqTagger barcode baseQ.
+build_figure_3 <- function(input, cfg) {
+  required <- c("flow_cell", "method", "target_type", "truth_highmapq",
+                "expected_barcode", "default_pred", "mean_read_qscore")
+  stopifnot(all(required %in% names(input$base)))
+  out <- file.path(cfg$output_dir, "Figure_3")
+  dir.create(out, recursive = TRUE, showWarnings = FALSE)
+  methods <- c("SeqTagger", "WDX4", "WDX10")
+  q_levels <- c("<10", "10–<15", "15–<20", "20–<25", "≥25")
+  type_colours <- c(species = "#0072B2", IVT = "#D55E00")
+  seq_barcodes <- sprintf("BC-%02d", 1:4)
+  wdx_barcodes <- c("WDX_bc03", "WDX_bc04", "WDX_bc05", "WDX_bc07")
+  # Aggregate while retaining destination and truth identity; this avoids making
+  # an additional full-size copy of the read table or pooling the two runs.
+  counts <- input$base[truth_highmapq == TRUE, .(n = .N),
+    by = .(method, flow_cell, target_type, expected_barcode, default_pred,
+      stratum = as.character(cut(mean_read_qscore, breaks = c(-Inf, 10, 15, 20, 25, Inf),
+                                  right = FALSE, labels = q_levels)))]
+  counts[, in_panel := ifelse(method == "SeqTagger", default_pred %in% seq_barcodes,
+                               default_pred %in% wdx_barcodes)]
+  counts[, correct := in_panel & !is.na(expected_barcode) & default_pred == expected_barcode]
+  metrics <- counts[, .(n_truth = sum(n), n_panel = sum(n[in_panel]),
+                        n_correct = sum(n[correct])),
+    by = .(method, flow_cell, target_type, stratum)]
+  metrics[, `:=`(retention = n_panel / n_truth,
+                 precision = ifelse(n_panel > 0, n_correct / n_panel, NA_real_),
+                 run = ifelse(flow_cell %in% c("FC1", "FC2"), "Run 1", "Run 2"))]
+  stopifnot(all(metrics$n_correct <= metrics$n_panel), all(metrics$n_panel <= metrics$n_truth))
+  # Missing RNA read-Q values are reported, but have no position on the Q axis.
+  data.table::fwrite(metrics, file.path(out, "Figure_3AB_RNA_Q_metrics.tsv"), sep = "\t")
+  q <- data.table::copy(metrics[!is.na(stratum)])
+  q[, `:=`(method = factor(method, levels = methods),
+            target_type = factor(target_type, levels = c("species", "IVT")),
+            stratum = factor(stratum, levels = q_levels),
+            run = factor(run, levels = c("Run 1", "Run 2")))]
+  q[, series := interaction(target_type, flow_cell)]
+  data.table::setorder(q, method, target_type, flow_cell, stratum)
+
+  style <- ggplot2::theme_bw(base_size = 10, base_family = "Arial") +
+    ggplot2::theme(text = ggplot2::element_text(colour = "black", size = 10),
+      axis.text = ggplot2::element_text(colour = "black", size = 10),
+      axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = .5),
+      axis.title = ggplot2::element_text(size = 10),
+      strip.text = ggplot2::element_text(colour = "black", size = 10),
+      strip.background = ggplot2::element_rect(fill = "#F2F4F5", colour = NA),
+      panel.grid.major = ggplot2::element_line(colour = "#DCE3E8", linewidth = .25),
+      panel.grid.minor = ggplot2::element_line(colour = "#EDF1F4", linewidth = .18),
+      panel.grid.major.x = ggplot2::element_blank(), panel.grid.minor.x = ggplot2::element_blank(),
+      panel.border = ggplot2::element_rect(colour = "black", linewidth = .3),
+      legend.position = "bottom", legend.title = ggplot2::element_blank(),
+      legend.text = ggplot2::element_text(size = 10),
+      plot.margin = ggplot2::margin(3, 4, 3, 3))
+  quality_plot <- function(metric_name) {
+    z <- data.table::copy(q)
+    z[, value := 100 * get(metric_name)]
+    denominator <- if (metric_name == "retention") "n_truth" else "n_panel"
+    z[get(denominator) < 100, value := NA_real_]
+    ggplot2::ggplot(z, ggplot2::aes(stratum, value, colour = target_type,
+      linetype = run, shape = run, group = series)) +
+      ggplot2::geom_line(linewidth = .55, na.rm = TRUE) +
+      ggplot2::geom_point(size = 1.6, na.rm = TRUE) +
+      ggplot2::facet_grid(. ~ method) +
+      ggplot2::scale_colour_manual(values = type_colours, labels = c(species = "Species", IVT = "IVT")) +
+      ggplot2::scale_linetype_manual(values = c("Run 1" = "solid", "Run 2" = "dashed")) +
+      ggplot2::scale_shape_manual(values = c("Run 1" = 16, "Run 2" = 17)) +
+      ggplot2::scale_x_discrete(drop = FALSE, expand = ggplot2::expansion(add = .25)) +
+      ggplot2::scale_y_continuous(
+        limits = if (metric_name == "retention") c(50, 100.5) else c(90, 100.2),
+        breaks = if (metric_name == "retention") seq(50, 100, 10) else seq(90, 100, 2),
+        minor_breaks = if (metric_name == "retention") seq(50, 100, 5) else seq(90, 100, 1),
+        expand = ggplot2::expansion(mult = 0)) +
+      ggplot2::labs(x = "Mean RNA read Q", y = if (metric_name == "retention")
+        "In-panel retention (%)" else "In-panel precision (%)") + style
+  }
+  pA <- quality_plot("retention")
+  pB <- quality_plot("precision")
+  combined <- patchwork::wrap_plots(pA, pB, ncol = 1, guides = "collect") &
+    ggplot2::theme(legend.position = "bottom")
+  plots <- list(A = pA, B = pB)
+  save_plot <- function(p, name, width, height) {
+    ggplot2::ggsave(file.path(out, paste0(name, ".pdf")), p, width = width,
+      height = height, device = grDevices::cairo_pdf, family = "Arial", bg = "white")
+    ggplot2::ggsave(file.path(out, paste0(name, ".png")), p, width = width,
+      height = height, dpi = 300, bg = "white")
+  }
+  for (panel in names(plots)) save_plot(plots[[panel]], paste0("Figure_3", panel), 210 / 25.4, 2.7)
+  save_plot(combined, "Figure_3", 210 / 25.4, 5.0)
+  list(figure = combined, plots = plots, tables = list(metrics = metrics))
+}
+```
+
+```{r build-figure}
+result <- build_figure_3(input, cfg)
+```
+
+## Figure preview
+
+```{r preview, echo=FALSE}
+print(result$figure)
+```
+
+## Exact plotted values
+
+The full tables are written as tab-separated files with unrounded values.
+
+```{r tables}
+lapply(result$tables, head)
+```
+
+## Session information
+
+```{r session-info}
+sessionInfo()
+```
