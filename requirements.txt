@@ -1,0 +1,8 @@
+# Python 3.14. With exactly these versions and the Arial font, the figure code redraws the published figures byte for byte;
+# other versions should draw the same figures but may differ in their bytes.
+matplotlib==3.11.2
+numpy==2.5.3
+pandas==3.0.6
+scipy==1.18.1
+pyarrow==25.0.1
+pillow==12.3.0

@@ -1,0 +1,12 @@
+data/
+figures/data/
+analysis/cache/
+analysis/tables/
+analysis/figures/
+analysis/draft/
+analysis/working/
+output/
+__pycache__/
+*.pyc
+.DS_Store
+analysis/out_*/
