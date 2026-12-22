@@ -16,8 +16,6 @@ Tested with Python 3.14 and the package versions in `requirements.txt`:
 pip install -r requirements.txt
 ```
 
-The figures use the Arial font.
-
 ## Drawing the figures
 
 Download `figure_data.zip` from the Zenodo record and unpack it inside `figures/`, so that there is a folder `figures/data`. Then:
